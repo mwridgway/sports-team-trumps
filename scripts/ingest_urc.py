@@ -1,7 +1,10 @@
 """Ingest the URC player pool, season stats and headshots into data/urc.db.
 
 Source: the public GraphQL API behind unitedrugby.com (WPGraphQL).
-Re-runnable: rows are upserted and existing images are skipped.
+Re-runnable: rows are upserted and existing images are skipped. The site limits requests, so photos
+are fetched one at a time and stop at the first refusal; a later run gets the rest. When
+data/published-headshots.json exists (the data job writes it), only photos the app needs and does not
+have yet are fetched.
 
     python3 scripts/ingest_urc.py
 """
@@ -10,17 +13,18 @@ import os
 import sqlite3
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from export_app_data import card_pool, leaders_of, published_headshots, wanted_ids
+from urc_site import UA, gql, wait_after
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = ROOT / "data" / "urc.db"
 IMG_DIR = ROOT / "data" / "images" / "players"
 PROGRESS_PATH = ROOT / "data" / "ingest-progress.json"
-API = "https://www.unitedrugby.com/graphql"
-UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 FORWARD_POSITIONS = {"prop", "hooker", "lock", "flanker", "no. 8"}
 
 
@@ -53,21 +57,6 @@ class Progress:
 
 def now():
     return time.strftime("%Y-%m-%d %H:%M:%S")
-
-
-def gql(query, variables=None, retries=3):
-    body = json.dumps({"query": query, "variables": variables or {}}).encode()
-    req = urllib.request.Request(API, data=body, headers={"Content-Type": "application/json", "User-Agent": UA})
-    for attempt in range(retries):
-        try:
-            resp = json.load(urllib.request.urlopen(req, timeout=60))
-            if resp.get("errors"):
-                raise RuntimeError(resp["errors"])
-            return resp["data"]
-        except (OSError, json.JSONDecodeError):
-            if attempt == retries - 1:
-                raise
-            time.sleep(2 ** attempt)
 
 
 def base_type(t):
@@ -194,42 +183,51 @@ def ingest_stats(db, club_ids, cats, progress):
 def download_images(db, progress):
     IMG_DIR.mkdir(parents=True, exist_ok=True)
     rows = db.execute("SELECT id, headshot_url, club_id FROM players WHERE headshot_url IS NOT NULL").fetchall()
-    for (cid,) in db.execute("SELECT id FROM clubs"):
+    published = published_headshots()
+    if published is not None:
+        pool = card_pool(db)
+        needed = wanted_ids(pool, leaders_of(pool)) - published
+        rows = [r for r in rows if r[0] in needed]
+    for (cid,) in db.execute("SELECT id FROM clubs").fetchall():
         progress.state["teams"][str(cid)]["images"]["total"] = sum(1 for r in rows if r[2] == cid)
     progress.write()
 
-    def fetch(row):
-        pid, url, cid = row
-        result = _fetch(pid, url)
-        with progress.lock:
-            img = progress.state["teams"][str(cid)]["images"]
-            img["done" if result[2] is None else "failed"] += 1
-        progress.write()
-        return result
-
-    def _fetch(pid, url):
-        ext = Path(urllib.parse.urlparse(url).path).suffix or ".webp"
-        dest = IMG_DIR / f"{pid}{ext}"
+    saved, failed, refused = 0, [], None
+    for pid, url, cid in rows:
+        dest = IMG_DIR / f"{pid}{Path(urllib.parse.urlparse(url).path).suffix or '.webp'}"
+        error = None
         if not dest.exists() or dest.stat().st_size == 0:
-            try:
-                req = urllib.request.Request(urllib.parse.quote(url, safe=":/%?=&"), headers={"User-Agent": UA})
-                dest.write_bytes(urllib.request.urlopen(req, timeout=60).read())
-            except OSError as e:
-                return pid, None, str(e)
-        return pid, str(dest.relative_to(ROOT)), None
-
-    with ThreadPoolExecutor(8) as pool:
-        results = list(pool.map(fetch, rows))
-    for pid, path, _ in results:
-        db.execute("UPDATE players SET image_path = ? WHERE id = ?", (path, pid))
-    failed = [(pid, err) for pid, path, err in results if err]
-    print(f"  images: {len(results) - len(failed)} saved, {len(failed)} failed")
+            if refused:
+                error = "not asked for: the site is refusing requests"
+            else:
+                try:
+                    req = urllib.request.Request(urllib.parse.quote(url, safe=":/%?=&"), headers={"User-Agent": UA})
+                    dest.write_bytes(urllib.request.urlopen(req, timeout=60).read())
+                except OSError as e:
+                    error = str(e)
+                    if isinstance(e, urllib.error.HTTPError) and (e.code in (403, 429) or "Retry-After" in e.headers):
+                        refused = e
+                time.sleep(1)
+        if error:
+            failed.append((pid, error))
+        else:
+            saved += 1
+            db.execute("UPDATE players SET image_path = ? WHERE id = ?", (str(dest.relative_to(ROOT)), pid))
+        progress.state["teams"][str(cid)]["images"]["failed" if error else "done"] += 1
+        progress.write()
+    print(f"  images: {len(published or ())} already published, {saved} saved, {len(failed)} failed")
     for pid, err in failed:
         print(f"    player {pid}: {err}")
+    if refused:
+        # The export asks the same site next, so it has to wait as well.
+        wait = wait_after(refused)
+        if wait is None:
+            raise refused
+        time.sleep(wait)
 
 
 def create_views(db):
-    db.executescript(open(ROOT / "scripts" / "views.sql").read())
+    db.executescript((ROOT / "scripts" / "views.sql").read_text())
 
 
 def main():
@@ -253,8 +251,8 @@ def main():
         db.commit()
         print("images...")
         progress.set(phase="images")
-        download_images(db, progress)
         create_views(db)
+        download_images(db, progress)
         db.commit()
         totals = {t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                   for t in ("clubs", "players", "player_season_stats")}

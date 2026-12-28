@@ -5,22 +5,25 @@ Run after scripts/ingest_urc.py. Stdlib only, plus macOS `sips` for image resizi
 """
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
-import urllib.request
 from datetime import datetime, timezone
+
+from urc_site import gql
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB = os.path.join(ROOT, "data", "urc.db")
 OUT = os.path.join(ROOT, "ios", "URCTrumps", "Resources", "GameData")
+PUBLISHED = os.path.join(ROOT, "data", "published-headshots.json")
 SEASON_ID = 202601
 SEASON_NAME = "2026/27"
 MIN_APPEARANCES = 10
+MIN_PLAYERS = 500  # Fewer means something went wrong; the app's DataTests expect more too.
 IMAGE_PX = 480
-
-GQL = "https://www.unitedrugby.com/graphql"
-UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+# Not optional in the app's Player: one player without them stops the app reading the whole list.
+REQUIRED = {"first_name": str, "last_name": str, "position": str, "position_group": str, "age": int}
 
 CLUB_COLORS = {
     "LEI": "#1d4f9e", "MUN": "#b11226", "ULS": "#9e1b32", "CON": "#00703c", "GLA": "#1c2b48", "EDI": "#7a1f3d",
@@ -44,18 +47,6 @@ MATCH_PLAYER_FIELDS = (
 )
 
 
-def gql(query):
-    req = urllib.request.Request(
-        GQL,
-        data=json.dumps({"query": query}).encode(),
-        headers={"Content-Type": "application/json", "User-Agent": UA},
-    )
-    body = json.load(urllib.request.urlopen(req, timeout=90))
-    if body.get("errors"):
-        raise RuntimeError(body["errors"])
-    return body["data"]
-
-
 def num(v):
     return int(v) if v is not None else 0
 
@@ -69,25 +60,58 @@ def fetch_club_matches(club_id):
     return gql(q)["matchstats"] or []
 
 
-def main():
-    db = sqlite3.connect(DB)
-    db.row_factory = sqlite3.Row
-    clubs = {r["id"]: r for r in db.execute("SELECT id, full_name, short_name FROM clubs")}
-    short_to_id = {r["short_name"]: r["id"] for r in clubs.values()}
-    pool = [dict(r) for r in db.execute("SELECT * FROM player_cards")]
+def published_headshots():
+    """Ids of the players whose headshot is already in Vercel Blob, as listed by
+    scripts/blob/list-headshots.mjs; None when there is no list."""
+    if not os.path.exists(PUBLISHED):
+        return None
+    with open(PUBLISHED) as f:
+        return {int(name[:-4]) for name in json.load(f) if re.fullmatch(r"[1-9][0-9]*\.jpg", name)}
 
-    # Leaders across the whole current player pool; ties all lead.
+
+def card_pool(db):
+    """Every current player the app can show."""
+    cur = db.execute("SELECT * FROM player_cards")
+    names = [c[0] for c in cur.description]
+    pool = [dict(zip(names, row)) for row in cur]
+    return [p for p in pool if all(isinstance(p[k], t) for k, t in REQUIRED.items())]
+
+
+def leaders_of(pool):
+    """Leaders across the whole current player pool; ties all lead."""
     leaders = {}
     for cat in CATEGORIES:
         k = cat["key"]
         best = max((p[k] or 0) for p in pool)
         leaders[k] = sorted(p["player_id"] for p in pool if (p[k] or 0) == best and best > 0)
-    leader_ids = {pid for ids in leaders.values() for pid in ids}
+    return leaders
 
+
+def wanted_ids(pool, leaders):
+    """Players who belong in the game: every leader, and everyone with enough appearances."""
+    regulars = {p["player_id"] for p in pool if (p["appearances"] or 0) >= MIN_APPEARANCES}
+    return regulars.union(*leaders.values())
+
+
+def main():
+    db = sqlite3.connect(DB)
+    db.row_factory = sqlite3.Row
+    clubs = {r["id"]: r for r in db.execute("SELECT id, full_name, short_name FROM clubs")}
+    short_to_id = {r["short_name"]: r["id"] for r in clubs.values()}
+    pool = card_pool(db)
+    leaders = leaders_of(pool)
+    leader_ids = {pid for ids in leaders.values() for pid in ids}
+    wanted = wanted_ids(pool, leaders)
+    published = published_headshots() or set()
+
+    # Everyone but a leader also needs a photo.
     chosen = [
         p for p in pool
-        if p["player_id"] in leader_ids or ((p["appearances"] or 0) >= MIN_APPEARANCES and p["image_path"])
+        if p["player_id"] in wanted
+        and (p["player_id"] in leader_ids or p["image_path"] or p["player_id"] in published)
     ]
+    if len(chosen) <= MIN_PLAYERS:
+        sys.exit(f"only {len(chosen)} players, expected more than {MIN_PLAYERS}: nothing written")
     chosen_ids = {p["player_id"] for p in chosen}
 
     career = {}
@@ -154,6 +178,7 @@ def main():
                     ["sips", "-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z", str(IMAGE_PX), src, "--out", dst],
                     check=True, capture_output=True,
                 )
+        if p["image_path"] or pid in published:
             image = f"{pid}.jpg"
         players.append({
             "id": pid, "first_name": p["first_name"], "last_name": p["last_name"],

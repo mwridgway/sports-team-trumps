@@ -23,6 +23,16 @@ jobs:
         with:
           node-version: 24
 
+      - name: Test the data scripts
+        run: python3 -m unittest discover -s scripts/tests
+
+      - name: List the headshots already published
+        env:
+          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+        run: |
+          npm ci --prefix scripts/blob
+          node scripts/blob/list-headshots.mjs
+
       - name: Ingest URC players, stats and headshots
         run: python3 -u scripts/ingest_urc.py
 
@@ -32,6 +42,4 @@ jobs:
       - name: Publish to Vercel Blob
         env:
           BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
-        run: |
-          npm ci --prefix scripts/blob
-          node scripts/blob/publish.mjs
+        run: node scripts/blob/publish.mjs
