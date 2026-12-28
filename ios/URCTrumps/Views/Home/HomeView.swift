@@ -19,10 +19,13 @@ struct HomeView: View {
             title
             cardFan.frame(maxHeight: .infinity)
             buttons
-            Text(library.dataLine)
-                .font(.footnote)
-                .foregroundStyle(Color.chalkDim)
-                .frame(maxWidth: .infinity)
+            VStack(spacing: 4) {
+                Text(library.dataLine)
+                Text(Bundle.main.versionLine)
+            }
+            .font(.footnote)
+            .foregroundStyle(Color.chalkDim)
+            .frame(maxWidth: .infinity)
         }
         .padding(.horizontal, 18)
         .padding(.top, 8)
