@@ -61,8 +61,8 @@ def fetch_club_matches(club_id):
 
 
 def published_headshots():
-    """Ids of the players whose headshot is already in Vercel Blob, as listed by
-    scripts/blob/list-headshots.mjs; None when there is no list."""
+    """Ids of the players whose headshot is already published, as listed by
+    scripts/app_data.py; None when there is no list."""
     if not os.path.exists(PUBLISHED):
         return None
     with open(PUBLISHED) as f:

@@ -11,6 +11,11 @@ concurrency:
   group: urc-data
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  # Lets the job prove to AWS which repository and branch it is, so no key is stored here.
+  id-token: write
+
 jobs:
   publish:
     # macOS for `sips`, which the exporter uses to resize headshots.
@@ -19,19 +24,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
       - name: Test the data scripts
         run: python3 -m unittest discover -s scripts/tests
 
       - name: List the headshots already published
         env:
-          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
-        run: |
-          npm ci --prefix scripts/blob
-          node scripts/blob/list-headshots.mjs
+          AWS_PUBLISH_ROLE: ${{ secrets.AWS_PUBLISH_ROLE }}
+          AWS_DATA_BUCKET: ${{ secrets.AWS_DATA_BUCKET }}
+        run: python3 -u scripts/app_data.py list
 
       - name: Ingest URC players, stats and headshots
         run: python3 -u scripts/ingest_urc.py
@@ -39,7 +39,8 @@ jobs:
       - name: Export game data
         run: python3 -u scripts/export_app_data.py
 
-      - name: Publish to Vercel Blob
+      - name: Publish to AWS
         env:
-          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
-        run: node scripts/blob/publish.mjs
+          AWS_PUBLISH_ROLE: ${{ secrets.AWS_PUBLISH_ROLE }}
+          AWS_DATA_BUCKET: ${{ secrets.AWS_DATA_BUCKET }}
+        run: python3 -u scripts/app_data.py publish

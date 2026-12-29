@@ -1,4 +1,4 @@
-"""Download the published game data from Vercel Blob into the iOS app's GameData folder.
+"""Download the published game data from AWS into the iOS app's GameData folder.
 
 The data job (.github/workflows/data.yml) publishes it; TestFlight builds bundle whatever is there.
 """
@@ -7,7 +7,7 @@ import os
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-BASE = "https://6etdo42jowwnvfxi.public.blob.vercel-storage.com/urc"
+BASE = "https://urc-data.ridgbak.dev"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "ios", "URCTrumps", "Resources", "GameData")
 
