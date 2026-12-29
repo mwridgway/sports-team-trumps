@@ -16,7 +16,7 @@ mkdir -p data && python3 -u scripts/ingest_urc.py > data/ingest.log 2>&1
 - Run it with the harness's background mode. It takes a few minutes, so don't hand-roll a wait loop.
 - It is safe to re-run: `clubs` and `players` are rebuilt, `player_season_stats` is dropped and recreated, and images already on disk are skipped.
 - The site limits how fast it is asked (HTTP 429 since 25 December 2026). Photos are fetched one a second and stop at the first refusal; data requests wait as long as the site asks. Do not add parallel downloads. A first full run takes about 15 minutes longer for the photos.
-- In the daily job, `scripts/blob/list-headshots.mjs` first lists the photos already published, and only missing ones the app needs are fetched. The export refuses to write 500 players or fewer.
+- In the daily job, `scripts/app_data.py list` first lists the photos already published, and only missing ones the app needs are fetched. The export refuses to write 500 players or fewer.
 - Tests: `python3 -m unittest discover -s scripts/tests`
 - Progress is written to `data/ingest-progress.json` per team: squad count, stat rows per season, and images done/total/failed. The `urc-progress` mod draws it as a side pane. Open it with `/urc-progress`; it also opens by itself when a run starts.
 - Stdlib Python only. No API key needed.

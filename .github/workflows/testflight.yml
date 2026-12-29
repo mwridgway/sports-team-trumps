@@ -29,7 +29,7 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Pull game data from Vercel Blob
+      - name: Pull the published game data
         run: python3 -u scripts/pull_app_data.py
 
       - name: Unit tests
